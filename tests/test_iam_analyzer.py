@@ -160,12 +160,12 @@ def test_redactor_masks_identifiers_consistently():
     r.register('role', 'DeployRole')
 
     text = r.text('User superadmin and admin; arn:aws:iam::123456789012:role/DeployRole; '
-                  'key AKIAABCDEFGHIJKLMNOP; arn:aws:iam::210987654321:user/someone-else')
+                  'key AKIAIOSFODNN7EXAMPLE; arn:aws:iam::210987654321:user/someone-else')
     assert 'user-2 and user-1' in text  # no partial replacement of "admin" in "superadmin"
     assert 'arn:aws:iam::111122223333:role/role-1' in text
     assert 'AKIAXXXXXXXXEXAMPLE' in text
     assert 'arn:aws:iam::111122223333:user/redacted' in text
-    for secret in ('123456789012', '210987654321', 'AKIAABCDEFGHIJKLMNOP',
+    for secret in ('123456789012', '210987654321', 'AKIAIOSFODNN7EXAMPLE',
                    'superadmin', 'DeployRole', 'someone-else'):
         assert secret not in text
 
