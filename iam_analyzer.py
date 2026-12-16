@@ -379,13 +379,17 @@ class Redactor:
     _ALIAS_RE = re.compile(r'^(user|role|group|policy|session)-\d+$')
     _NAME_CHARS = r'A-Za-z0-9+=,.@_-'
 
-    def __init__(self, enabled: bool = False):
+    def __init__(self, enabled: bool = False, keep_prefixes: Tuple[str, ...] = ()):
         self.enabled = enabled
+        self.keep_prefixes = tuple(p for p in keep_prefixes if p)
         self._aliases: Dict[str, str] = {}
         self._counters: Dict[str, int] = {}
 
+    def _kept(self, name: str) -> bool:
+        return bool(self.keep_prefixes) and name.startswith(self.keep_prefixes)
+
     def register(self, kind: str, name: Optional[str]) -> None:
-        if not self.enabled or not name or name in self._aliases:
+        if not self.enabled or not name or name in self._aliases or self._kept(name):
             return
         self._counters[kind] = self._counters.get(kind, 0) + 1
         self._aliases[name] = f'{kind}-{self._counters[kind]}'
@@ -404,8 +408,8 @@ class Redactor:
     def _mask_arn(self, match: 're.Match') -> str:
         prefix, _, kind, rest = match.groups()
         parts = rest.split('/')
-        safe = [p if self._ALIAS_RE.match(p) or p == 'aws-service-role' else 'redacted'
-                for p in parts]
+        safe = [p if self._ALIAS_RE.match(p) or p == 'aws-service-role' or self._kept(p)
+                else 'redacted' for p in parts]
         return f'{prefix}{self.EXAMPLE_ACCOUNT}:{kind}/{"/".join(safe)}'
 
     def deep(self, obj: Any) -> Any:
@@ -429,7 +433,8 @@ class IAMSecurityAnalyzer:
 
     def __init__(self, profile_name: Optional[str] = None, region: str = 'us-east-1',
                  redact: bool = False, unused_days: int = 45, key_max_age: int = 90,
-                 iam_client: Any = None, sts_client: Any = None):
+                 iam_client: Any = None, sts_client: Any = None,
+                 keep_prefixes: Tuple[str, ...] = ()):
         if iam_client is None or sts_client is None:
             import boto3
             session = boto3.Session(profile_name=profile_name, region_name=region)
@@ -437,7 +442,7 @@ class IAMSecurityAnalyzer:
             sts_client = sts_client or session.client('sts')
         self.iam = iam_client
         self.sts = sts_client
-        self.redactor = Redactor(redact)
+        self.redactor = Redactor(redact, keep_prefixes)
         self.unused_days = unused_days
         self.key_max_age = key_max_age
         self._details: Optional[Dict[str, Any]] = None
@@ -791,6 +796,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument('--output', help='Write JSON results to this file', default=None)
     parser.add_argument('--redact', action='store_true',
                         help='Mask account IDs, ARNs, IAM names and key IDs in all output')
+    parser.add_argument('--keep-names', action='append', default=[], metavar='PREFIX',
+                        help='With --redact, keep IAM names starting with PREFIX readable '
+                             '(for example lab-); can be repeated')
     parser.add_argument('--unused-days', type=int, default=45,
                         help='Flag credentials unused for more than N days (default: 45)')
     parser.add_argument('--key-max-age', type=int, default=90,
@@ -802,7 +810,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         analyzer = IAMSecurityAnalyzer(
             profile_name=args.profile, region=args.region, redact=args.redact,
-            unused_days=args.unused_days, key_max_age=args.key_max_age)
+            unused_days=args.unused_days, key_max_age=args.key_max_age,
+            keep_prefixes=tuple(args.keep_names))
         results = analyzer.run_all_checks()
         analyzer.print_results(results)
 

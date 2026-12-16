@@ -107,6 +107,9 @@ python3 iam_analyzer.py --profile audit --output results.json
 # Mask account IDs, ARNs, IAM names and key IDs, so the output is safe to share
 python3 iam_analyzer.py --profile audit --redact --output results-redacted.json
 
+# Redact everything except names that start with "lab-" (handy for demos)
+python3 iam_analyzer.py --redact --keep-names lab-
+
 # Change the thresholds for stale credentials
 python3 iam_analyzer.py --unused-days 90 --key-max-age 180
 ```
@@ -212,7 +215,9 @@ iam-sec-analyzer/
 │   ├── secure-policy.json       # A least-privilege policy
 │   └── vulnerable-policy.json   # A policy with escalation paths
 ├── labs/
-│   └── lab1-setup.md            # Lab: build and exploit a vulnerable sandbox
+│   ├── lab1-setup.md            # Lab: build and exploit a vulnerable sandbox
+│   ├── privesc-lab-create.sh    # Lab: 5 escalation paths, no keys or passwords
+│   └── privesc-lab-cleanup.sh   # Deletes every lab-privesc-* resource
 ├── trust-policy.json            # Lambda trust policy used in the lab
 └── LICENSE
 ```
@@ -220,6 +225,14 @@ iam-sec-analyzer/
 ## 🎓 Lab
 
 [Lab 1](labs/lab1-setup.md) builds a deliberately vulnerable IAM setup, walks through two escalation exploits, and runs the analyzer to detect them. **Use a sandbox account only.**
+
+For a lighter version, `labs/privesc-lab-create.sh` creates five escalation paths (including one inherited from a group, and one correctly scoped `iam:PassRole` that shows the analyzer's main false positive) without any access keys or passwords. Prove each path with `aws iam simulate-principal-policy`, then run `labs/privesc-lab-cleanup.sh`:
+
+```bash
+AWS_PROFILE=sandbox ./labs/privesc-lab-create.sh
+python3 iam_analyzer.py --profile sandbox --redact --keep-names lab-privesc-
+AWS_PROFILE=sandbox ./labs/privesc-lab-cleanup.sh
+```
 
 ## 🛡️ Remediation Quick Reference
 

@@ -170,6 +170,14 @@ def test_redactor_masks_identifiers_consistently():
         assert secret not in text
 
 
+def test_redactor_keep_prefixes_stay_readable():
+    r = ia.Redactor(enabled=True, keep_prefixes=('lab-',))
+    r.register('user', 'lab-dev')
+    r.register('user', 'real-admin')
+    text = r.text('lab-dev real-admin arn:aws:iam::123456789012:user/lab-dev')
+    assert text == 'lab-dev user-1 arn:aws:iam::111122223333:user/lab-dev'
+
+
 def test_redactor_disabled_changes_nothing():
     r = ia.Redactor(enabled=False)
     r.register('user', 'alice')
