@@ -215,7 +215,8 @@ class FakeIAM:
         return {'State': 'COMPLETE'}
 
     def get_credential_report(self):
-        return {'Content': self.report}
+        return {'Content': self.report,
+                'GeneratedTime': datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)}
 
 
 class FakeSTS:
@@ -300,6 +301,7 @@ def test_end_to_end_findings():
     assert 'Policy bob-s3 (inline on user bob-dev) is overly permissive' in permissive
 
     assert ia.highest_severity(results) == 'CRITICAL'
+    assert results['credential_report_generated'] == '2026-12-01T09:30:00+00:00'
 
 
 def test_end_to_end_redaction_leaks_nothing():

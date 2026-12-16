@@ -185,6 +185,7 @@ This is a fast, readable first pass, not a full IAM policy evaluator. It does **
 - **Permission boundaries and SCPs.** Findings note when a permission boundary is present, but its effect is not calculated.
 - **Resource-based policies** (S3 bucket policies, KMS key policies, role trust policies beyond listing who is trusted).
 - **Multi-step chains** across several principals.
+- **Very recent credential changes.** MFA and credential-age findings come from the IAM credential report, which AWS reuses for up to 4 hours. The scan prints when the report was generated.
 
 For those, use these alongside it:
 

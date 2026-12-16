@@ -447,6 +447,7 @@ class IAMSecurityAnalyzer:
         self.key_max_age = key_max_age
         self._details: Optional[Dict[str, Any]] = None
         self._credential_findings: Optional[Tuple[List[Dict], List[Dict]]] = None
+        self.credential_report_time: Optional[str] = None
 
     # -- data loading -------------------------------------------------------
 
@@ -550,7 +551,12 @@ class IAMSecurityAnalyzer:
                 if time.time() > deadline:
                     raise TimeoutError('Credential report was not ready after 60 seconds')
                 time.sleep(2)
-            content = self.iam.get_credential_report()['Content']
+            report = self.iam.get_credential_report()
+            generated = report.get('GeneratedTime')
+            if isinstance(generated, datetime):
+                self.credential_report_time = generated.astimezone(timezone.utc).isoformat(
+                    timespec='seconds')
+            content = report['Content']
             if isinstance(content, bytes):
                 content = content.decode('utf-8')
             rows = list(csv.DictReader(io.StringIO(content)))
@@ -723,6 +729,9 @@ class IAMSecurityAnalyzer:
             print(f'Running: {check_name}...')
             results['checks'].append(check_func())
 
+        # IAM reuses a credential report for up to 4 hours, so MFA and
+        # credential-age findings can lag behind recent changes.
+        results['credential_report_generated'] = self.credential_report_time
         return self.redactor.deep(results)
 
     @staticmethod
@@ -745,6 +754,9 @@ class IAMSecurityAnalyzer:
         print(f"⏰ Scan Time: {results['timestamp']}")
         if results.get('redacted'):
             print('🕶️  Redacted: identifiers are masked')
+        if results.get('credential_report_generated'):
+            print(f"🗂️  Credential report: {results['credential_report_generated']} "
+                  '(AWS reuses it for up to 4 hours)')
 
         counts = self.severity_counts(results)
         print(f'\n📊 Total Findings: {sum(counts.values())}')
