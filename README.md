@@ -1,6 +1,6 @@
 # AWS IAM Security Analyzer
 
-> A comprehensive security analysis tool for AWS IAM configurations, detecting misconfigurations and privilege escalation paths.
+> A read-only Python tool that finds AWS IAM misconfigurations and privilege escalation paths.
 
 Part of the **AWS Security Mastery** series by an AWS Community Builder.
 
@@ -10,48 +10,65 @@ Part of the **AWS Security Mastery** series by an AWS Community Builder.
 
 ## 🎯 Overview
 
-This tool performs comprehensive security analysis of AWS IAM configurations to identify:
+The analyzer reads your account's IAM configuration and reports findings by severity:
 
-- 🔴 **Critical**: Root account access keys, privilege escalation paths
-- 🟠 **High**: Missing MFA, overly permissive policies
-- 🟡 **Medium**: Unused credentials, wildcard usage
-- 🟢 **Low**: Best practice violations
+- 🔴 **Critical**: root access keys, root without MFA, direct paths to admin
+- 🟠 **High**: console users without MFA, long-term admin users, indirect escalation paths
+- 🟡 **Medium**: stale or unrotated credentials, wildcard policies, admin roles
+- 🟢 **Low**: new access keys that have never been used
 
-## 🚀 Features
+It is **read-only**. It only calls IAM and STS `Get*`, `List*` and `GenerateCredentialReport`.
 
-### Security Checks
+## 🚀 Checks
 
-1. **Root Account Security**
-   - Detects root account access keys
-   - Validates root account MFA
+| # | Check | What it looks for |
+|---|-------|-------------------|
+| 1 | **Root account** | Root access keys (CIS 1.4), root MFA (CIS 1.5) |
+| 2 | **MFA** | Users with a console password but no MFA (CIS 1.10) |
+| 3 | **Unused and stale credentials** | Passwords and access keys unused for 45+ days (CIS 1.12), keys older than 90 days (CIS 1.14) |
+| 4 | **Admin principals** | Users and roles with `Action: *` on `Resource: *` |
+| 5 | **Privilege escalation** | 16 known paths to admin, for every user and role |
+| 6 | **Overly permissive policies** | Customer-managed and inline policies with `*`, `service:*` or `Allow` + `NotAction` |
 
-2. **MFA Configuration**
-   - Identifies users with console access but no MFA
-   - Flags high-privilege accounts without MFA
+### How it works
 
-3. **Credential Hygiene**
-   - Finds unused credentials (default: 90+ days)
-   - Identifies keys that have never been used
+- **One API call for the whole account.** `GetAccountAuthorizationDetails` returns every user, group, role and policy, with pagination, instead of several calls per principal.
+- **Group permissions are included.** A user's effective permissions combine their inline policies, their attached managed policies, and the policies of every group they belong to.
+- **Real IAM wildcard matching.** `iam:Put*`, `iam:*` and `*` all match `iam:PutUserPolicy`, and matching is case-insensitive like IAM itself.
+- **`NotAction` and explicit denies are handled.** `Allow` + `NotAction` grants everything except the listed actions, and an unconditional `Deny` on `Resource: *` removes the action.
+- **One credential report, not one call per user.** MFA and credential age come from the IAM credential report.
 
-4. **Privilege Escalation Detection**
-   - Scans for 11 common privilege escalation paths
-   - Checks both users and roles
-   - Detects dangerous permission combinations:
-     - `iam:CreatePolicy` + `iam:AttachUserPolicy`
-     - `iam:PassRole` + `lambda:CreateFunction`
-     - `iam:UpdateAssumeRolePolicy` + `sts:AssumeRole`
-     - And 8 more...
+## 🔍 Privilege Escalation Paths
 
-5. **Policy Analysis**
-   - Identifies admin access patterns
-   - Flags wildcard usage in actions/resources
-   - Reviews custom policies for best practices
+A principal is flagged when it is allowed **all** the actions for a path. The paths come from Rhino Security Labs' research, [AWS IAM Privilege Escalation – Methods and Mitigation](https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/).
+
+| Path | Required actions | Severity | How it is abused |
+|------|------------------|----------|------------------|
+| `create_policy_version` | `iam:CreatePolicyVersion` | Critical | Publish a new default version of an attached policy that grants `*:*` |
+| `attach_user_policy` | `iam:AttachUserPolicy` | Critical | Attach the AWS-managed `AdministratorAccess` policy to yourself |
+| `put_user_policy` | `iam:PutUserPolicy` | Critical | Write an inline `*:*` policy on yourself |
+| `update_assume_role` | `iam:UpdateAssumeRolePolicy`, `sts:AssumeRole` | Critical | Make a privileged role trust you, then assume it |
+| `pass_role_lambda` | `iam:PassRole`, `lambda:CreateFunction`, `lambda:InvokeFunction` | Critical | Run your code in Lambda under a privileged role |
+| `set_default_policy_version` | `iam:SetDefaultPolicyVersion` | High | Roll an attached policy back to a more permissive version |
+| `attach_group_policy` | `iam:AttachGroupPolicy` | High | Attach `AdministratorAccess` to your group |
+| `attach_role_policy` | `iam:AttachRolePolicy` | High | Attach `AdministratorAccess` to a role you can assume |
+| `put_group_policy` | `iam:PutGroupPolicy` | High | Write an inline `*:*` policy on your group |
+| `put_role_policy` | `iam:PutRolePolicy` | High | Write an inline `*:*` policy on a role you can assume |
+| `add_user_to_group` | `iam:AddUserToGroup` | High | Add yourself to an admin group |
+| `create_access_key` | `iam:CreateAccessKey` | High | Create keys for a more privileged user |
+| `create_login_profile` | `iam:CreateLoginProfile` | High | Give a privileged user a console password you know |
+| `update_login_profile` | `iam:UpdateLoginProfile` | High | Reset a privileged user's console password |
+| `pass_role_ec2` | `iam:PassRole`, `ec2:RunInstances` | High | Launch an instance with a privileged instance profile |
+| `pass_role_cloudformation` | `iam:PassRole`, `cloudformation:CreateStack` | High | Deploy a stack that runs as a privileged service role |
+
+Principals that already have full admin are reported once under **Admin principals**, not 16 times here.
 
 ## 📋 Prerequisites
 
-- Python 3.8 or higher
-- AWS CLI configured with credentials
-- IAM permissions to read IAM configurations:
+- Python 3.8 or later, and `boto3`
+- AWS credentials (a profile, environment variables or an IAM role)
+- Read access to IAM. Attach the AWS-managed `SecurityAudit` policy, or this minimal policy:
+
   ```json
   {
     "Version": "2012-10-17",
@@ -61,6 +78,7 @@ This tool performs comprehensive security analysis of AWS IAM configurations to 
         "Action": [
           "iam:Get*",
           "iam:List*",
+          "iam:GenerateCredentialReport",
           "sts:GetCallerIdentity"
         ],
         "Resource": "*"
@@ -71,219 +89,189 @@ This tool performs comprehensive security analysis of AWS IAM configurations to 
 
 ## 🔧 Installation
 
-### Option 1: Clone the Repository
-
 ```bash
 git clone https://github.com/snblaise/iam-sec-analyzer.git
 cd iam-sec-analyzer
 pip install -r requirements.txt
 ```
 
-### Option 2: Direct Script Usage
-
-```bash
-wget https://raw.githubusercontent.com/snblaise/iam-sec-analyzer/master/iam_analyzer.py
-pip install boto3
-python3 iam_analyzer.py
-```
-
 ## 💻 Usage
 
-### Basic Scan
-
 ```bash
+# Scan with your default credentials
 python3 iam_analyzer.py
+
+# Use a named profile and save JSON results
+python3 iam_analyzer.py --profile audit --output results.json
+
+# Mask account IDs, ARNs, IAM names and key IDs, so the output is safe to share
+python3 iam_analyzer.py --profile audit --redact --output results-redacted.json
+
+# Change the thresholds for stale credentials
+python3 iam_analyzer.py --unused-days 90 --key-max-age 180
 ```
 
-### Using Specific AWS Profile
+### Use it in CI/CD
+
+`--fail-on` makes the scan exit with code `2` when it finds anything at or above a severity, so a pipeline can stop on it:
 
 ```bash
-python3 iam_analyzer.py --profile production
+python3 iam_analyzer.py --redact --fail-on critical
 ```
 
-### Specify Region
-
-```bash
-python3 iam_analyzer.py --region us-west-2
-```
-
-### Save Results to JSON
-
-```bash
-python3 iam_analyzer.py --output results.json
-```
-
-### Combined Options
-
-```bash
-python3 iam_analyzer.py --profile prod --region eu-west-1 --output audit-2024.json
-```
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | Scan finished, nothing at or above the `--fail-on` threshold |
+| `1` | Scan could not run (credentials, permissions or network) |
+| `2` | Findings at or above the `--fail-on` threshold |
 
 ## 📊 Sample Output
 
+From a real production account, scanned with `--redact`:
+
 ```
-🔍 Starting IAM Security Analysis...
+📋 Account: 111122223333
+👤 Caller: arn:aws:iam::111122223333:user/user-1
+🕶️  Redacted: identifiers are masked
 
-Running: Root Account Keys...
-Running: MFA Configuration...
-Running: Unused Credentials...
-Running: Privilege Escalation Paths...
-Running: Overly Permissive Policies...
-
-======================================================================
-IAM SECURITY ANALYSIS RESULTS
-======================================================================
-
-📋 Account: 123456789012
-👤 User: arn:aws:iam::123456789012:user/security-auditor
-⏰ Scan Time: 2024-12-15T10:30:00
-
-📊 Total Findings: 12
-   🔴 Critical: 3
-   🟠 High: 4
+📊 Total Findings: 5
+   🔴 Critical: 1
+   🟠 High: 1
    🟡 Medium: 3
-   🟢 Low: 2
+   🟢 Low: 0
 
 ──────────────────────────────────────────────────────────────────────
-🔎 PRIVILEGE ESCALATION
+🔎 ROOT ACCOUNT
 ──────────────────────────────────────────────────────────────────────
 
 🔴 Finding #1 [CRITICAL]
-   Issue: Privilege escalation path detected for user dev-admin
-   Description: Path: pass_role_lambda - Permissions: iam:PassRole, lambda:CreateFunction, lambda:InvokeFunction
-   Remediation: Remove dangerous permission combinations
+   Issue: Root account has access keys
+   Description: Root keys cannot be limited by IAM policies; a leak means full account takeover
+   Remediation: Sign in as root, delete the access keys, and use IAM roles for automation
+
+──────────────────────────────────────────────────────────────────────
+🔎 UNUSED CREDENTIALS
+──────────────────────────────────────────────────────────────────────
+
+🟡 Finding #2 [MEDIUM]
+   Issue: Access key 1 for user-1 not rotated in 468 days
+   Description: Access keys should be rotated every 90 days or less
+   Remediation: Create a new key, move workloads to it, then delete the old key (better: replace the key with an IAM role)
+```
+
+An escalation finding lists each path and how it is abused:
+
+```
+🔴 Finding #1 [CRITICAL]
+   Issue: 3 privilege escalation path(s) for user user-2
+     • attach_user_policy [CRITICAL]: iam:AttachUserPolicy
+       → Attach the AWS-managed AdministratorAccess policy to yourself
+     • attach_group_policy [HIGH]: iam:AttachGroupPolicy
+       → Attach AdministratorAccess to a group you belong to
+     • attach_role_policy [HIGH]: iam:AttachRolePolicy
+       → Attach AdministratorAccess to a role you can assume
+   Remediation: Remove these permissions, or scope them to specific resources (for iam:PassRole, use the iam:PassedToService condition)
+```
+
+## ⚠️ Known Limitations
+
+This is a fast, readable first pass, not a full IAM policy evaluator. It does **not** evaluate:
+
+- **Resource scoping.** `iam:PassRole` limited to one harmless role is still flagged. Review each finding.
+- **Conditions.** Statements with `Condition` blocks are treated as if the condition is met.
+- **Permission boundaries and SCPs.** Findings note when a permission boundary is present, but its effect is not calculated.
+- **Resource-based policies** (S3 bucket policies, KMS key policies, role trust policies beyond listing who is trusted).
+- **Multi-step chains** across several principals.
+
+For those, use these alongside it:
+
+| Tool | Use it for |
+|------|-----------|
+| [IAM Access Analyzer](https://docs.aws.amazon.com/IAM/latest/UserGuide/what-is-access-analyzer.html) | External and unused access, policy validation, custom policy checks in CI |
+| [PMapper](https://github.com/nccgroup/PMapper) | Graphing multi-step escalation paths between principals |
+| [Prowler](https://github.com/prowler-cloud/prowler) | Full CIS and multi-service compliance scans |
+
+## 🧪 Tests
+
+The tests use in-memory fakes, so they need no AWS account:
+
+```bash
+pip install pytest
+python3 -m pytest -q
 ```
 
 ## 🏗️ Project Structure
 
 ```
 iam-sec-analyzer/
-├── iam_analyzer.py          # Main analyzer script
-├── requirements.txt         # Python dependencies
-├── README.md               # This file
-├── LICENSE                 # MIT License
-├── trust-policy.json       # Lambda trust policy template
+├── iam_analyzer.py              # The analyzer (single file)
+├── requirements.txt             # boto3
+├── tests/
+│   └── test_iam_analyzer.py     # Unit tests, no AWS needed
 ├── examples/
-│   ├── secure-policy.json      # Example secure IAM policy
-│   └── vulnerable-policy.json  # Example vulnerable IAM policy
-└── labs/
-    └── lab1-setup.md          # Lab: Setting up vulnerable environment
+│   ├── secure-policy.json       # A least-privilege policy
+│   └── vulnerable-policy.json   # A policy with escalation paths
+├── labs/
+│   └── lab1-setup.md            # Lab: build and exploit a vulnerable sandbox
+├── trust-policy.json            # Lambda trust policy used in the lab
+└── LICENSE
 ```
 
-## 🎓 Learning Labs
+## 🎓 Lab
 
-### Lab 1: Setting Up a Vulnerable Environment
-Create intentionally misconfigured IAM resources to practice detection.
+[Lab 1](labs/lab1-setup.md) builds a deliberately vulnerable IAM setup, walks through two escalation exploits, and runs the analyzer to detect them. **Use a sandbox account only.**
 
-### Lab 2: Running Security Analysis
-Use the analyzer to identify vulnerabilities you created.
+## 🛡️ Remediation Quick Reference
 
-### Lab 3: Remediation
-Fix the identified issues following AWS best practices.
+**Root access keys.** Sign in as root, open **Security credentials**, then deactivate and delete the keys.
 
-[View detailed labs in the `/labs` directory]
+**`iam:PassRole` escalation.** Limit which roles can be passed, and to which service:
 
-## 🔍 Detected Privilege Escalation Paths
-
-| Path Name | Required Permissions | Risk Level |
-|-----------|---------------------|------------|
-| `create_policy_attach` | `iam:CreatePolicy`, `iam:AttachUserPolicy` | Critical |
-| `put_user_policy` | `iam:PutUserPolicy` | Critical |
-| `pass_role_lambda` | `iam:PassRole`, `lambda:CreateFunction`, `lambda:InvokeFunction` | Critical |
-| `pass_role_ec2` | `iam:PassRole`, `ec2:RunInstances` | High |
-| `update_assume_role` | `iam:UpdateAssumeRolePolicy`, `sts:AssumeRole` | Critical |
-| `create_access_key` | `iam:CreateAccessKey` | High |
-| `add_user_to_group` | `iam:AddUserToGroup` | Medium |
-
-[View full documentation](docs/privilege-escalation.md)
-
-## 🛡️ Remediation Guidance
-
-### Critical Findings
-
-**Root Access Keys Detected**
-```bash
-# Delete root access keys immediately
-aws iam delete-access-key --access-key-id AKIAIOSFODNN7EXAMPLE
+```json
+{
+  "Effect": "Allow",
+  "Action": "iam:PassRole",
+  "Resource": "arn:aws:iam::111122223333:role/app-lambda-role",
+  "Condition": {
+    "StringEquals": { "iam:PassedToService": "lambda.amazonaws.com" }
+  }
+}
 ```
 
-**Privilege Escalation Path**
-```bash
-# Review and remove dangerous permissions
-aws iam detach-user-policy --user-name vulnerable-user --policy-arn arn:aws:iam::aws:policy/IAMFullAccess
-```
-
-### High Findings
-
-**Missing MFA**
-```bash
-# Enable virtual MFA device
-aws iam create-virtual-mfa-device --virtual-mfa-device-name user-mfa
-aws iam enable-mfa-device --user-name username --serial-number arn:aws:iam::123456789012:mfa/user-mfa
-```
-
-## 🔗 Related Resources
-
-- 📝 [Medium Article: AWS IAM Security - Beyond the Basics](your-medium-link)
-- 📚 [AWS IAM Best Practices](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html)
-- 🔧 [IAM Policy Simulator](https://policysim.aws.amazon.com/)
-- 🎯 [AWS Security Hub](https://aws.amazon.com/security-hub/)
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request. For major changes:
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
+**Self-service IAM permissions.** Add a permissions boundary to developer roles, and an SCP that denies IAM changes outside your platform team.
 
 ## 📝 Roadmap
 
-- [ ] Add support for AWS Organizations (SCPs analysis)
-- [ ] Implement permission boundary detection
-- [ ] Add cross-account trust analysis
-- [ ] Generate remediation scripts automatically
-- [ ] Create HTML report output
-- [ ] Add integration with AWS Security Hub
-- [ ] Support for batch account scanning
+- [x] Pagination, group permissions and wildcard-aware matching
+- [x] Redacted output and CI exit codes
+- [ ] Evaluate resource scoping and `iam:PassedToService` conditions
+- [ ] Permissions boundary and SCP evaluation
+- [ ] Cross-account trust analysis
+- [ ] HTML report output
+- [ ] AWS Security Hub integration
+- [ ] Multi-account scanning with AWS Organizations
 
 ## ⚠️ Disclaimer
 
-This tool is for security assessment and educational purposes. Always:
-- Test in non-production environments first
-- Ensure you have proper authorization
-- Review findings with your security team
-- Follow your organization's security policies
+This tool is for security assessment and education. Only scan accounts you are authorized to assess, and review findings with your security team.
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+MIT. See [LICENSE](LICENSE).
 
 ## 👤 Author
 
-**Blaise Ngwa**
+**Blaise Ngwa**, AWS Community Builder (Security)
 
 - 💼 LinkedIn: [linkedin.com/in/blaisengwa](https://linkedin.com/in/blaisengwa)
-- 🐦 Twitter: [@blaisengwa](https://twitter.com/blaisengwa)
 - 🌐 GitHub: [github.com/snblaise](https://github.com/snblaise)
 
 ## 🙏 Acknowledgments
 
-- AWS Security Team for comprehensive documentation
+- Rhino Security Labs, for the privilege escalation research
 - The AWS Community Builders program
-- Open source security tools that inspired this project:
-  - [Prowler](https://github.com/prowler-cloud/prowler)
-  - [ScoutSuite](https://github.com/nccgroup/ScoutSuite)
-  - [Pacu](https://github.com/RhinoSecurityLabs/pacu)
-
-## 📊 Star History
-
-If you find this tool useful, please consider giving it a star! ⭐
+- Open source tools that inspired this project: [Prowler](https://github.com/prowler-cloud/prowler), [ScoutSuite](https://github.com/nccgroup/ScoutSuite), [Pacu](https://github.com/RhinoSecurityLabs/pacu), [PMapper](https://github.com/nccgroup/PMapper)
 
 ---
 
-**Next in the Series**: Session 2 - Building Your AWS Security Audit Pipeline
-
-Stay tuned for more AWS security content!
+**Next in the series:** building an automated IAM security audit pipeline.

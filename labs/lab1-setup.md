@@ -188,19 +188,23 @@ python3 iam_analyzer.py --output lab1-results.json
 
 The analyzer should detect:
 
-1. **Privilege Escalation Paths**: 
-   - `vulnerable-dev-user` has create_policy_attach path
-   - `dev-with-passrole` has pass_role_lambda path
+1. **Privilege Escalation Paths**:
+   - `vulnerable-dev-user` has the `attach_user_policy` path. `iam:CreatePolicy` isn't even needed: the user can attach the AWS-managed `AdministratorAccess` policy directly.
+   - `dev-with-passrole` has the `pass_role_lambda` path
 
-2. **Overly Permissive Policies**:
-   - `s3-wildcard-user` has wildcard permissions
-   - `OverPrivilegedLambdaRole` has admin access
+2. **Admin Principals**:
+   - `OverPrivilegedLambdaRole` has full administrator access
 
-3. **MFA Issues**:
+3. **Overly Permissive Policies**:
+   - The `WildcardS3Policy` inline policy on `s3-wildcard-user` uses `s3:*`
+
+4. **MFA Configuration**:
    - `no-mfa-user` has console access without MFA
 
-4. **Unused Credentials**:
-   - `unused-credential-user` has never-used credentials
+5. **Unused and Stale Credentials**:
+   - The access keys you just created show up as "never been used" (Low)
+
+> **Tip:** add `--redact` before you share a screenshot of the results.
 
 ## 💥 Exploitation Exercise
 
@@ -331,7 +335,7 @@ aws s3 rb s3://vulnerable-test-bucket-<timestamp> --force
 
 ## 🎓 Next Steps
 
-Proceed to **Lab 2: Detecting Vulnerabilities** where you'll:
+**Lab 2: Detecting Vulnerabilities** (coming soon) will cover how to:
 - Learn to use AWS Access Analyzer
 - Set up CloudWatch alarms for IAM changes
 - Create automated detection pipelines
